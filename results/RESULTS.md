@@ -88,6 +88,9 @@ log value change of the quotation currency in basis points. Sources: `exp4_rmse.
 | 64 | 12.54 | 12.06-13.16 | 12.6 | 11.81 | 12.0 | reproduced |
 | 128 | 9.42 | 9.05-9.87 | 9.5 | 8.35 | 8.5 | reproduced |
 
+The oracle column is the population benchmark; every value is within 2% of the paper's (verdict:
+reproduced for each N).
+
 The median RMSE falls monotonically with N (paper: from 48.7 to 9.5). Individual trials fall below
 the population benchmark for N up to 32 (14% to 26% of trials), which the paper notes can happen.
 As the paper says, the design establishes neither general convergence nor superiority over other
