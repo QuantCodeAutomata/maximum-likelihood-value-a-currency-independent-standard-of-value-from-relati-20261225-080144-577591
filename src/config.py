@@ -51,6 +51,7 @@ TABLE1_PAPER = {  # Table 1: (JPY per USD, USD in MLV, JPY in MLV), log changes 
 FIGURE2_CURRENCIES = ("CHF", "JPY", "USD")  # currencies plotted in Figure 2B
 EQUITY_TYPES = ("CS", "ADRC")  # common stocks and depositary receipts of the equity universe
 EQUITY_UNIVERSE_SIZE_PAPER = (2154, 2653)  # range of |U| (Appendix C)
+EQUITY_UNIVERSE_SIZE_RUN = 2400  # representative equities kept in U, by turnover; inside that range
 
 # --- exp2: quotation-currency invariance (Proposition 2) ----------------------
 EXP2_M = 2400  # synthetic universe size |U|, inside the range of Appendix C
@@ -66,6 +67,7 @@ EXP2_FX_N = 8  # final set size of the currency panel; not specified in the pape
 
 # --- exp3: dependence on the unit of quotation (Appendix D) -------------------
 EXP3_CURRENCIES = ("EUR", "GBP", "CHF", "AUD", "CAD", "NZD", "SEK", "NOK")  # Appendix D
+EXP3_SPLIT_SEED = 3  # seed of the random split of issuers into halves; the paper does not specify the split
 EXP3_TOP_STOCKS = 100  # stocks by 30-day average dollar turnover at each month-end (Appendix D)
 EXP3_WINDOW = 252  # trailing sessions per window (Figure 3)
 EXP3_FIRST_MONTH = "2009-07"  # first monthly window (Figure 3)

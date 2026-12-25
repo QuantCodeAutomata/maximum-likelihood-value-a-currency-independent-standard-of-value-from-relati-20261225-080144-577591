@@ -30,14 +30,40 @@ def test_classify_candidates_keeps_common_stock_and_delisted_names() -> None:
 
 def test_daily_series_fills_no_trade_days_with_zero_inside_the_trading_life() -> None:
     sessions = pd.bdate_range("2020-01-06", periods=6)
-    bars = pd.DataFrame(
-        {"date": sessions[[1, 3, 4]], "close": [10.0, 11.0, 11.0], "volume": [100.0, 100.0, 100.0]}
-    )
-    returns, adv = data_loader.daily_series(bars, sessions)
+    bars = pd.DataFrame({"date": sessions[[1, 3, 4]], "close": [10.0, 11.0, 11.0]})
+    returns = data_loader.daily_series(bars, sessions)
     assert np.isnan(returns[[0, 1, 5]]).all()
     assert np.allclose(returns[2:5], [0.0, np.log(1.1), 0.0], atol=1e-6)
+    adv = data_loader.turnover_adv(np.array([0, 1000.0, 0, 1100, 1100, 0]), returns)
     assert adv[0] == 0 and adv[5] == 0
-    assert np.isclose(adv[3], (10 * 100 + 0 + 11 * 100) / 4)  # no-trade days count as zero
+    assert np.isclose(adv[3], (0 + 1000 + 0 + 1100) / 4)  # no-trade days count as zero
+
+
+def test_listing_intervals_divide_a_reused_ticker() -> None:
+    snapshots = ["2020-01-01", "2020-07-01", "2021-01-01", "2021-07-01", "2022-01-01"]
+    candidates = pd.DataFrame(
+        {
+            "ticker": ["AAA", "AAA", "BBB"],
+            "issuer": ["1", "2", "3"],
+            "first_seen": ["2020-01-01", "2021-07-01", "2020-07-01"],
+            "last_seen": ["2020-07-01", "2022-01-01", "2021-01-01"],
+        }
+    )
+    intervals = data_loader.listing_intervals(candidates, snapshots)
+    assert intervals.loc[0, "end"] < intervals.loc[1, "start"]
+    assert intervals.loc[2, "start"] == pd.Timestamp("2020-01-01")
+    assert intervals.loc[2, "end"] == pd.Timestamp("2021-07-01")
+
+
+def test_screen_keeps_the_largest_issuers_with_history_and_their_listings() -> None:
+    sessions = pd.bdate_range("2005-01-03", "2009-06-30")
+    candidates = pd.DataFrame(
+        {"ticker": ["BIG", "BIG2", "MID", "SMALL", "NEW"], "issuer": ["a", "a", "b", "c", "d"]}
+    )
+    turnover = np.tile(np.array([100.0, 1.0, 50.0, 10.0, 500.0], np.float32), (len(sessions), 1))
+    turnover[:-100, 4] = 0.0  # listed for only 100 sessions
+    selected = data_loader.screen_candidates(candidates, sessions, turnover, size=2)
+    assert selected.tolist() == [True, True, True, False, False]
 
 
 def test_splice_uses_fixes_only_after_the_quote_history_begins() -> None:
@@ -70,12 +96,12 @@ def test_live_currency_changes(fx_slice) -> None:
     assert set(switches) == {"JPY", "CHF", "EUR"}
 
 
-def test_splice_falls_back_to_closes_where_a_fix_is_missing() -> None:
+def test_splice_accumulates_changes_across_missing_fixes() -> None:
     sessions = pd.bdate_range("2009-09-01", periods=120)
     closes = pd.DataFrame({"JPY": 100 * np.exp(0.001 * np.arange(120))}, index=sessions)
     quotes = pd.DataFrame({"JPY": 100 * np.exp(0.002 * np.arange(120))}, index=sessions)
     quotes.iloc[90:100] = np.nan
     returns, _ = data_loader.splice_returns(closes, quotes, sessions)
-    # Days 90..100 lack the current or the previous fix.
-    assert np.allclose(returns["JPY"].iloc[90:101], -0.001)
+    assert np.allclose(returns["JPY"].iloc[90:100], 0.0)
+    assert np.isclose(returns["JPY"].iloc[100], -0.022)
     assert np.allclose(returns["JPY"].iloc[101:], -0.002)

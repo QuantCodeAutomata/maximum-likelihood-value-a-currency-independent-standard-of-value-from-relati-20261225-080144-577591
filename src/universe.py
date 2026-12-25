@@ -121,6 +121,7 @@ def select_universe(
     row: int,
     k: int = config.K,
     allowed: np.ndarray | None = None,
+    max_equities: int | None = None,
 ) -> Selection:
     """Universe U from information through session ``row`` (the preceding trading day).
 
@@ -132,8 +133,9 @@ def select_universe(
         row: index of the last session whose information may be used.
         k: size of the intermediate set B, which fixes the floor rank.
         allowed: optional boolean mask of candidate columns.
+        max_equities: keep only this many representative equities, the most liquid first.
     """
-    equities = representative_equities(panel, row, allowed)
+    equities = representative_equities(panel, row, allowed)[:max_equities]
     if len(equities) < k:
         raise ValueError(f"only {len(equities)} representative equities, need at least {k}")
     equity_liquidity = panel.adv[row, equities]

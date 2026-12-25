@@ -75,3 +75,11 @@ def test_delisting_of_a_final_asset_triggers_an_update(panel) -> None:
     assert bool(result.daily.loc[panel.dates[955], "adjusted"])
     assert delisted not in result.members[1]
     assert np.isfinite(result.daily[["NV", "IVNV", "MLV"]].to_numpy()).all()
+
+
+def test_universe_limit_keeps_the_most_liquid_equities(panel) -> None:
+    selection = select_universe(panel, 950, k=20, max_equities=25)
+    kinds = panel.assets["kind"].to_numpy()[selection.universe]
+    assert (kinds == "equity").sum() == 25
+    chosen = selection.universe[kinds == "equity"]
+    assert set(chosen) == set(representative_equities(panel, 950)[:25])

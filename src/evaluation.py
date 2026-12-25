@@ -68,3 +68,21 @@ def event_table(values: pd.DataFrame, windows: dict[str, tuple[str, str]]) -> pd
         usd, jpy = 100 * block["USD"].sum(), 100 * block["JPY"].sum()
         rows[label] = {"trading_days": len(block), "jpy_per_usd": usd - jpy, "usd": usd, "jpy": jpy}
     return pd.DataFrame.from_dict(rows, orient="index")
+
+
+def yen_per_dollar_changes(jpy_returns: pd.Series, windows: dict[str, tuple[str, str]]) -> pd.DataFrame:
+    """Log change x 100 of the yen per dollar over each window, which needs no reference.
+
+    y_t = v_hat_USD,t - v_hat_JPY,t = -p_JPY,t (Section 5).
+
+    Args:
+        jpy_returns: daily log changes of the yen's USD value.
+        windows: label to (first, last) calendar dates.
+    """
+    rows = {}
+    for label, (first, last) in windows.items():
+        block = jpy_returns.loc[first:last]
+        if block.empty or block.isna().any():
+            raise ValueError(f"incomplete data in window {label}")
+        rows[label] = {"trading_days": len(block), "jpy_per_usd": -100 * block.sum()}
+    return pd.DataFrame.from_dict(rows, orient="index")

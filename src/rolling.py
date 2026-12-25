@@ -47,13 +47,14 @@ def fit_at(
     l1: int = config.L1,
     l2: int = config.L2,
     allowed: np.ndarray | None = None,
+    max_equities: int | None = None,
 ) -> tuple[PipelineFit, np.ndarray]:
     """Select the universe and fit the weights used on session ``row`` from sessions before it.
 
     Returns:
         The fitted pipeline and the panel columns of U, most liquid first.
     """
-    selection = select_universe(panel, row - 1, k=k, allowed=allowed)
+    selection = select_universe(panel, row - 1, k=k, allowed=allowed, max_equities=max_equities)
     prices = _window(panel, row, selection.universe, l1)
     fit = fit_pipeline(prices, selection.top(k), selection.top(n), l2=l2)
     return fit, selection.universe
@@ -89,6 +90,7 @@ def run_rolling(
     update_interval: int = config.UPDATE_INTERVAL,
     allowed: np.ndarray | None = None,
     progress: bool = False,
+    max_equities: int | None = None,
 ) -> RollingResult:
     """Run the pipeline from ``start`` to ``end``.
 
@@ -107,6 +109,7 @@ def run_rolling(
         update_interval: sessions between scheduled updates.
         allowed: optional boolean mask of candidate equity columns.
         progress: print one line every 25 updates.
+        max_equities: size limit of the equity part of U; None keeps every eligible issuer.
     """
     rows = np.flatnonzero((panel.dates >= start) & (panel.dates <= end))
     if len(rows) == 0:
@@ -117,7 +120,7 @@ def run_rolling(
     for count, row in enumerate(rows):
         scheduled = count % update_interval == 0
         if scheduled or delisted_yesterday:
-            fit, columns = fit_at(panel, row, k, n, l1, l2, allowed)
+            fit, columns = fit_at(panel, row, k, n, l1, l2, allowed, max_equities)
             updates.append(
                 {"date": panel.dates[row], "scheduled": scheduled, **_diagnostics(panel, fit, columns, n)}
             )

@@ -1,7 +1,7 @@
 """Market data for the MLV experiments (Appendix C).
 
-Equity bars come from the QuantX Dataloader, the security universe and FX quotes from the
-Massive REST API, FX closes before the quote history from Yahoo Finance, and currency spot
+Equity bars come from the QuantX Dataloader, the security universe, unadjusted dollar
+volumes and FX quotes from the Massive REST API, FX closes before the quote history from Yahoo Finance, and currency spot
 turnover from the BIS triennial survey. All caches are written outside the repository.
 """
 
@@ -25,6 +25,7 @@ import pandas as pd
 import requests
 import yfinance
 from dotenv import load_dotenv
+from scipy.sparse import csr_matrix
 
 from src import config
 
@@ -34,6 +35,7 @@ BIS_BULK_URL = "https://data.bis.org/static/bulk/WS_DER_OTC_TOV_csv_flat.zip"
 FIELDS = ("open", "high", "low", "close", "volume")
 BATCH_SIZE = 15  # tickers per request; batches are split by ticker, never by date
 MAX_PARALLEL = 4  # concurrent Dataloader requests
+INVERTED_QUOTE_PAIRS = ("EUR",)  # served as C:EUR-USD (market convention) rather than C:USD-EUR
 FX_THREADS = 32  # concurrent Massive quote requests
 RETRY_STATUSES = {429, 500, 502, 503, 504}
 CACHE_DIR = Path(tempfile.gettempdir()) / "mlv_data_cache"
@@ -178,6 +180,120 @@ def equity_candidates(end: str = config.SAMPLE_END) -> pd.DataFrame:
     return classify_candidates(dict(zip(dates, records)), reference_snapshot(end, active=False))
 
 
+# --------------------------------------------------------------------------- turnover
+def grouped_dollar_volume(date: pd.Timestamp) -> pd.Series:
+    """Unadjusted close x volume of every US stock on one session (Massive grouped daily bars)."""
+    answer = _massive_get(
+        f"{MASSIVE_ROOT}/v2/aggs/grouped/locale/us/market/stocks/{date.date()}",
+        {"adjusted": "false"},
+    )
+    results = answer.get("results") or []
+    if not results:
+        raise DataloaderError(f"no grouped daily bars on {date.date()}")
+    return pd.Series(
+        [bar["c"] * bar["v"] for bar in results], index=[bar["T"] for bar in results], dtype=float
+    )
+
+
+def listing_intervals(candidates: pd.DataFrame, snapshots: list[str]) -> pd.DataFrame:
+    """Dates between which each candidate's ticker refers to it.
+
+    A record seen from snapshot f to snapshot l covers the dates after the snapshot before f
+    and before the snapshot after l; where two records of one ticker overlap, the dates are
+    divided halfway between them.
+    """
+    dates = pd.DatetimeIndex(snapshots)
+    first = pd.to_datetime(candidates["first_seen"])
+    last = pd.to_datetime(candidates["last_seen"])
+    start = dates[np.maximum(dates.searchsorted(first) - 1, 0)]
+    end = dates[np.minimum(dates.searchsorted(last) + 1, len(dates) - 1)]
+    table = pd.DataFrame(
+        {"ticker": candidates["ticker"], "first": first, "last": last, "start": start, "end": end},
+        index=candidates.index,
+    ).sort_values(["ticker", "first", "last"])
+    same = table["ticker"].eq(table["ticker"].shift(-1))
+    middle = table["last"] + (table["first"].shift(-1) - table["last"]) / 2
+    overlap = same & (table["end"] > middle)
+    table.loc[overlap, "end"] = middle[overlap]
+    previous = middle.shift(1).where(same.shift(1, fill_value=False))
+    later = previous.notna() & (table["start"] <= previous)
+    table.loc[later, "start"] = previous[later] + pd.Timedelta(days=1)
+    return table.loc[candidates.index, ["start", "end"]]
+
+
+def candidate_turnover(candidates: pd.DataFrame, sessions: pd.DatetimeIndex) -> np.ndarray:
+    """(T, C) unadjusted dollar volume of each candidate, zero outside its listing interval."""
+    key = hashlib.sha256(
+        pd.util.hash_pandas_object(candidates).to_numpy().tobytes()
+        + f"{sessions[0].date()}{sessions[-1].date()}".encode()
+    ).hexdigest()[:16]
+    path = CACHE_DIR / f"turnover_{key}.npz"
+    if path.exists():
+        return np.load(path)["turnover"]
+    tickers = pd.Index(sorted(set(candidates["ticker"])))
+    by_ticker = np.zeros((len(sessions), len(tickers)), dtype=np.float32)
+    with ThreadPoolExecutor(FX_THREADS) as pool:
+        for row, volume in enumerate(pool.map(grouped_dollar_volume, sessions)):
+            volume = volume[~volume.index.duplicated()]
+            by_ticker[row] = volume.reindex(tickers).fillna(0.0).to_numpy(np.float32)
+    turnover = by_ticker[:, tickers.get_indexer(candidates["ticker"])]
+    del by_ticker
+    intervals = listing_intervals(candidates, snapshot_dates(str(sessions[-1].date())))
+    for column, (start, end) in enumerate(intervals.itertuples(index=False)):
+        turnover[: sessions.searchsorted(start), column] = 0.0
+        turnover[sessions.searchsorted(end, side="right") :, column] = 0.0
+    path.parent.mkdir(parents=True, exist_ok=True)
+    np.savez(path, turnover=turnover)
+    return turnover
+
+
+def screen_candidates(
+    candidates: pd.DataFrame, sessions: pd.DatetimeIndex, turnover: np.ndarray, size: int
+) -> np.ndarray:
+    """Candidates whose issuer is ever among the ``size`` largest by 30-day average turnover.
+
+    At every month-end from the start of the sample, issuers that trade on the day and have
+    the required history are ranked by the turnover of their most traded listing.
+
+    Returns:
+        Boolean mask over the candidates, including every listing of a selected issuer.
+    """
+    issuers, names = pd.factorize(candidates["issuer"])
+    membership = csr_matrix(
+        (np.ones(len(issuers), np.float32), (np.arange(len(issuers)), issuers)),
+        shape=(len(issuers), len(names)),
+    )
+    history = np.zeros((len(sessions), len(names)), dtype=np.int32)
+    for first in range(0, len(sessions), 500):
+        observed = csr_matrix((turnover[first : first + 500] > 0).astype(np.float32))
+        history[first : first + 500] = (observed @ membership).toarray() > 0
+    np.cumsum(history, axis=0, out=history)
+
+    month = sessions.to_period("M")
+    ends = np.flatnonzero(np.append(month[1:] != month[:-1], True))
+    ends = ends[sessions[ends] >= pd.Timestamp(config.BASE_DATE)]
+    selected = np.zeros(len(names), dtype=bool)
+    for row in ends:
+        average = turnover[max(row - config.ADV_WINDOW + 1, 0) : row + 1].mean(axis=0)
+        table = pd.DataFrame({"issuer": issuers, "adv": average})
+        table = table[(turnover[row] > 0) & (history[row, issuers] >= config.MIN_HISTORY)]
+        best = table.groupby("issuer")["adv"].max()
+        selected[best.nlargest(size).index] = True
+    return selected[issuers]
+
+
+def turnover_adv(dollar_volume: np.ndarray, returns: np.ndarray) -> np.ndarray:
+    """Average dollar volume over the last 30 sessions, within the security's trading life."""
+    average = pd.Series(dollar_volume).rolling(config.ADV_WINDOW, min_periods=1).mean()
+    observed = np.isfinite(returns)
+    adv = np.zeros(len(returns), dtype=np.float32)
+    if observed.any():
+        first = max(int(observed.argmax()) - 1, 0)
+        last = len(observed) - 1 - int(observed[::-1].argmax())
+        adv[first : last + 1] = average.to_numpy()[first : last + 1]
+    return adv
+
+
 # --------------------------------------------------------------------------- bars
 def _dataloader_request(method: str, route: str, body: dict | None = None) -> dict:
     dataloader_key, massive_key = _keys()
@@ -198,9 +314,14 @@ def _dataloader_request(method: str, route: str, body: dict | None = None) -> di
         #
         # Get your DATALOADER_API_KEY at https://quantx.limex.pro/ and your
         # MASSIVE_API_KEY at https://massive.com/.
-        response = requests.request(
-            method, API_ROOT + route, json=body, headers=headers, timeout=900
-        )
+        try:
+            response = requests.request(
+                method, API_ROOT + route, json=body, headers=headers, timeout=900
+            )
+        except requests.exceptions.SSLError as error:
+            raise DataloaderError(
+                f"{route}: TLS certificate verification of the Dataloader host failed"
+            ) from error
         if response.status_code not in RETRY_STATUSES or attempt == 2:
             break
         time.sleep(float(response.headers.get("Retry-After") or 5 * 2**attempt))
@@ -313,9 +434,12 @@ def load_ohlcv_batch(
 def load_equities(
     candidates: pd.DataFrame,
     sessions: pd.DatetimeIndex,
+    turnover: np.ndarray,
     progress: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, pd.DataFrame, dict]:
     """Log returns and 30-day average dollar turnover of every candidate on ``sessions``.
+
+    ``turnover`` is the (T, C) dollar volume of the candidates in their table order.
 
     Returns are zero on sessions without a bar inside a security's trading life and NaN
     outside it. Securities that share a Dataloader identity are loaded once.
@@ -331,9 +455,13 @@ def load_equities(
         for i in range(0, len(tickers), BATCH_SIZE)
     ]
     lookup = candidates.set_index(["ticker", "last_seen"])["issuer"].to_dict()
-    returns, adv, assets = [], [], []
+    position = {
+        key: column
+        for column, key in enumerate(zip(candidates["ticker"], candidates["last_seen"]))
+    }
+    returns, volumes, assets = [], [], []
     notes = {"failed": {}, "non_massive_source": {}, "warnings": 0, "duplicate_identity": 0}
-    identities: set[str] = set()
+    identities: dict[str, int] = {}
     started = time.time()
 
     def load(job: tuple[list[str], str]):
@@ -349,16 +477,19 @@ def load_equities(
                     notes["failed"][label] = (detail.get("error") or {}).get("message", "no bars")
                     continue
                 identity = str(detail.get("security_id") or label)
+                dollars = turnover[:, position[(ticker, identity_date)]]
                 if identity in identities:
+                    # Another ticker of the same security: add the dates it traded under.
                     notes["duplicate_identity"] += 1
+                    column = identities[identity]
+                    volumes[column] = np.where(volumes[column] > 0, volumes[column], dollars)
                     continue
-                identities.add(identity)
+                identities[identity] = len(returns)
                 if detail.get("data_source") not in (None, "massive"):
                     notes["non_massive_source"][label] = detail["data_source"]
                 notes["warnings"] += bool(detail.get("warnings"))
-                column_returns, column_adv = daily_series(by_ticker[ticker], sessions)
-                returns.append(column_returns)
-                adv.append(column_adv)
+                returns.append(daily_series(by_ticker[ticker], sessions))
+                volumes.append(dollars.copy())
                 assets.append(
                     {"asset": label, "kind": "equity", "issuer": lookup[(ticker, identity_date)]}
                 )
@@ -367,37 +498,35 @@ def load_equities(
                 print(f"  batch {done}/{len(jobs)} after {elapsed:.0f}s", flush=True)
     if not assets:
         raise DataloaderError("no equity loaded")
+    adv = [turnover_adv(volume, column) for volume, column in zip(volumes, returns)]
     return np.column_stack(returns), np.column_stack(adv), pd.DataFrame(assets), notes
 
 
-def daily_series(bars: pd.DataFrame, sessions: pd.DatetimeIndex) -> tuple[np.ndarray, np.ndarray]:
-    """One security's log returns and trailing average dollar turnover on ``sessions``."""
+def daily_series(bars: pd.DataFrame, sessions: pd.DatetimeIndex) -> np.ndarray:
+    """One security's log returns on ``sessions``: zero without a bar, NaN outside its life."""
     bars = bars.drop_duplicates("date", keep="last").set_index("date").sort_index()
-    bars = bars[bars["close"] > 0]
-    close = bars["close"].reindex(sessions)
+    close = bars["close"].where(bars["close"] > 0).reindex(sessions)
     observed = close.notna().to_numpy()
     returns = np.full(len(sessions), np.nan, dtype=np.float32)
-    adv = np.zeros(len(sessions), dtype=np.float32)
     if observed.any():
         first = int(observed.argmax())
         last = len(observed) - 1 - int(observed[::-1].argmax())
         log_close = np.log(close.ffill())
         returns[first + 1 : last + 1] = log_close.diff().iloc[first + 1 : last + 1]
-        dollar = (bars["close"] * bars["volume"]).reindex(sessions).fillna(0.0)
-        average = dollar.rolling(config.ADV_WINDOW, min_periods=1).mean().to_numpy()
-        adv[first : last + 1] = average[first : last + 1]
-    return returns, adv
+    return returns
 
 
 # --------------------------------------------------------------------------- currencies
 def quote_mid(currency: str, date: dt.date) -> float | None:
-    """Mid of the last USD/currency quote at or before the London 4 pm fix (Massive)."""
+    """Units of currency per USD from the last quote at or before the London 4 pm fix (Massive)."""
     fix = dt.datetime.combine(
         date, dt.time(config.FX_FIX_HOUR), tzinfo=ZoneInfo(config.FX_FIX_TIMEZONE)
     )
     earliest = fix - dt.timedelta(hours=config.FX_QUOTE_LOOKBACK_HOURS)
+    inverted = currency in INVERTED_QUOTE_PAIRS
+    pair = f"C:{currency}-USD" if inverted else f"C:USD-{currency}"
     answer = _massive_get(
-        f"{MASSIVE_ROOT}/v3/quotes/C:USD-{currency}",
+        f"{MASSIVE_ROOT}/v3/quotes/{pair}",
         {
             "timestamp.lte": int(fix.timestamp()) * 10**9,
             "timestamp.gte": int(earliest.timestamp()) * 10**9,
@@ -412,7 +541,8 @@ def quote_mid(currency: str, date: dt.date) -> float | None:
     bid, ask = results[0].get("bid_price"), results[0].get("ask_price")
     if not bid or not ask or bid <= 0 or ask <= 0:
         return None
-    return (bid + ask) / 2.0
+    mid = (bid + ask) / 2.0
+    return 1.0 / mid if inverted else mid
 
 
 def quote_fixes(currencies: list[str], sessions: pd.DatetimeIndex) -> pd.DataFrame:
@@ -421,7 +551,8 @@ def quote_fixes(currencies: list[str], sessions: pd.DatetimeIndex) -> pd.DataFra
     columns = {}
     with ThreadPoolExecutor(FX_THREADS) as pool:
         for currency in currencies:
-            name = f"{currency}_{dates[0].date()}_{dates[-1].date()}.csv"
+            prefix = f"{currency}inv" if currency in INVERTED_QUOTE_PAIRS else currency
+            name = f"{prefix}_{dates[0].date()}_{dates[-1].date()}.csv"
             path = CACHE_DIR / "fx" / name
             if path.exists():
                 columns[currency] = pd.read_csv(path, index_col=0, parse_dates=True)[currency]
@@ -471,17 +602,18 @@ def splice_returns(
     """USD log changes of each currency, from the quote fixes once they are available.
 
     Both inputs are units of currency per USD, so the change of the currency's USD value is
-    minus the change of the rate. Changes are computed within one source: a session whose
-    fix or previous fix is missing takes the change of the daily closes.
+    minus the change of the rate. Changes up to the first quoted session come from the daily
+    closes. Afterwards a session without a fix has a zero change and the next fix carries the
+    accumulated change, so that no change mixes two sources.
     """
     returns, switches = {}, {}
     for currency in closes.columns:
         history = closes[currency].reindex(closes.index.union(sessions)).ffill().reindex(sessions)
         series = -np.log(history).diff()
         switch = quote_switch_date(quotes[currency])
-        fixes = -np.log(quotes[currency].reindex(sessions)).diff()
-        use_fix = (sessions > switch) & fixes.notna().to_numpy()
-        returns[currency] = series.where(~use_fix, fixes)
+        fixes = quotes[currency].reindex(sessions)
+        changes = -np.log(fixes.where(sessions >= switch).ffill()).diff()
+        returns[currency] = series.where(sessions <= switch, changes)
         switches[currency] = str(switch.date())
     return pd.DataFrame(returns, index=sessions), switches
 
@@ -540,8 +672,13 @@ def load_bis_turnover() -> pd.DataFrame:
 
 
 # --------------------------------------------------------------------------- panel
-def load_panel(progress: bool = False):
+def load_panel(progress: bool = False, size: int | None = None):
     """The daily panel of all candidate assets and the load notes (Appendix C).
+
+    Args:
+        progress: print download progress.
+        size: restrict the equity download to issuers that are among the ``size`` largest by
+            turnover at some month-end; ``None`` downloads every candidate.
 
     Returns:
         (src.universe.Panel, notes).
@@ -552,14 +689,23 @@ def load_panel(progress: bool = False):
     candidates = equity_candidates(config.SAMPLE_END)
     if progress:
         print(f"equity candidates: {len(candidates)}", flush=True)
-    returns, adv, assets, notes = load_equities(candidates, sessions, progress)
+    turnover = candidate_turnover(candidates, sessions)
+    requested = len(candidates)
+    if size is not None:
+        selected = screen_candidates(candidates, sessions, turnover, size)
+        candidates = candidates[selected].reset_index(drop=True)
+        turnover = turnover[:, selected]
+        if progress:
+            print(f"candidates after the turnover screen: {len(candidates)}", flush=True)
+    returns, adv, assets, notes = load_equities(candidates, sessions, turnover, progress)
     codes = [c for c in config.CURRENCIES if c not in config.CURRENCY_GROUPS]
     fx, switches = load_currency_returns(codes)
     fx.insert(codes.index("USD"), "USD", 0.0)
     fx_returns = fx[codes].to_numpy(np.float32)
     currency_assets = pd.DataFrame({"asset": codes, "kind": "currency", "issuer": codes})
     notes["fx_quote_start"] = switches
-    notes["equity_candidates"] = len(candidates)
+    notes["equity_candidates"] = requested
+    notes["equities_requested"] = len(candidates)
     notes["equities_loaded"] = len(assets)
     panel = Panel(
         dates=sessions,

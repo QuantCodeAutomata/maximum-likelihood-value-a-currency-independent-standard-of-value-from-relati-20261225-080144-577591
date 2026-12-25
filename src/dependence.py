@@ -3,6 +3,7 @@
 from itertools import combinations
 
 import numpy as np
+import pandas as pd
 from joblib import Parallel, delayed
 from scipy.stats import kendalltau
 
@@ -27,6 +28,19 @@ def pairwise_tau_b(values: np.ndarray) -> np.ndarray:
             for i, j in combinations(range(values.shape[1]), 2)
         ]
     )
+
+
+def monthly_window_rows(dates: pd.DatetimeIndex, first_month: str, length: int) -> list[np.ndarray]:
+    """Rows of the trailing ``length`` sessions ending at each month-end from ``first_month``.
+
+    The last window ends on the last date, whether or not it closes a month.
+    """
+    month = dates.to_period("M")
+    ends = np.flatnonzero(np.append(month[1:] != month[:-1], True))
+    ends = ends[month[ends] >= pd.Period(first_month, "M")]
+    if len(ends) == 0 or ends[0] + 1 < length:
+        raise ValueError(f"need {length} sessions up to the first month-end of {first_month}")
+    return [np.arange(end - length + 1, end + 1) for end in ends]
 
 
 def median_tau_by_window(windows: list[np.ndarray], n_jobs: int = 4) -> np.ndarray:
