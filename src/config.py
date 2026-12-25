@@ -3,6 +3,8 @@
 # --- Shared: estimator (Section 4, Eq. 16) -----------------------------------
 TYLER_TOL = 1e-10  # relative Frobenius change stopping the fixed point; not specified in the paper
 TYLER_MAX_ITER = 1000  # fixed-point iteration cap; not specified in the paper
+TYLER_ZERO_TOL = 1e-10  # observation norm, relative to the largest, treated as zero; not specified in the paper
+RESULTS_DIR = "results"  # output directory, relative to the repository root
 ANNUALIZATION_DAYS = 252  # trading days per year (Appendix D)
 
 # --- exp1: NV, IVNV and MLV indices (Sections 4-5, Appendix C) ----------------
@@ -59,6 +61,8 @@ EXP2_QUOTE_CURRENCIES = ("JPY", "CHF")  # alternative quotation currencies, besi
 EXP2_SYNTHETIC_QUOTE_STD = 0.01  # daily log-change s.d. of the synthetic quotation asset
 EXP2_TOLERANCE = 1e-8  # maximum absolute deviation accepted as equality; not specified in the paper
 EXP2_SEED = 2  # random seed; not specified in the paper
+EXP2_FX_K = 15  # intermediate set size of the currency panel; not specified in the paper
+EXP2_FX_N = 8  # final set size of the currency panel; not specified in the paper
 
 # --- exp3: dependence on the unit of quotation (Appendix D) -------------------
 EXP3_CURRENCIES = ("EUR", "GBP", "CHF", "AUD", "CAD", "NZD", "SEK", "NOK")  # Appendix D

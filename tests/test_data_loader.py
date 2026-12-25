@@ -68,3 +68,14 @@ def test_live_currency_changes(fx_slice) -> None:
     # The yen lost value against the dollar in 2022.
     assert returns.loc["2022", "JPY"].sum() < -0.05
     assert set(switches) == {"JPY", "CHF", "EUR"}
+
+
+def test_splice_falls_back_to_closes_where_a_fix_is_missing() -> None:
+    sessions = pd.bdate_range("2009-09-01", periods=120)
+    closes = pd.DataFrame({"JPY": 100 * np.exp(0.001 * np.arange(120))}, index=sessions)
+    quotes = pd.DataFrame({"JPY": 100 * np.exp(0.002 * np.arange(120))}, index=sessions)
+    quotes.iloc[90:100] = np.nan
+    returns, _ = data_loader.splice_returns(closes, quotes, sessions)
+    # Days 90..100 lack the current or the previous fix.
+    assert np.allclose(returns["JPY"].iloc[90:101], -0.001)
+    assert np.allclose(returns["JPY"].iloc[101:], -0.002)

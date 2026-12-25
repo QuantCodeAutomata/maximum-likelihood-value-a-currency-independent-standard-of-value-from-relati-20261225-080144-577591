@@ -471,18 +471,17 @@ def splice_returns(
     """USD log changes of each currency, from the quote fixes once they are available.
 
     Both inputs are units of currency per USD, so the change of the currency's USD value is
-    minus the change of the rate. Changes are computed within one source; a session without
-    a new rate carries a zero change.
+    minus the change of the rate. Changes are computed within one source: a session whose
+    fix or previous fix is missing takes the change of the daily closes.
     """
     returns, switches = {}, {}
     for currency in closes.columns:
         history = closes[currency].reindex(closes.index.union(sessions)).ffill().reindex(sessions)
         series = -np.log(history).diff()
         switch = quote_switch_date(quotes[currency])
-        fixes = -np.log(quotes[currency].ffill()).diff()
-        later = sessions[sessions > switch]
-        series.loc[later] = fixes.reindex(later)
-        returns[currency] = series
+        fixes = -np.log(quotes[currency].reindex(sessions)).diff()
+        use_fix = (sessions > switch) & fixes.notna().to_numpy()
+        returns[currency] = series.where(~use_fix, fixes)
         switches[currency] = str(switch.date())
     return pd.DataFrame(returns, index=sessions), switches
 

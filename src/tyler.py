@@ -31,8 +31,10 @@ def tyler_shape(
     n_obs, dim = observations.shape
     if not np.isfinite(observations).all():
         raise ValueError("observations contain NaN or infinite values")
-    # Observations at the centre carry no direction and are dropped from the fit.
-    observations = observations[np.abs(observations).sum(axis=1) > 0]
+    # Observations at the centre carry no direction. The threshold is relative so that the
+    # rounding residue of a cancelled common shift is not mistaken for a direction.
+    norms = np.abs(observations).sum(axis=1)
+    observations = observations[norms > config.TYLER_ZERO_TOL * norms.max(initial=0.0)]
     n_used = len(observations)
     if n_used <= dim:
         raise ValueError(f"Tyler shape needs L > d, got L={n_used}, d={dim}")
