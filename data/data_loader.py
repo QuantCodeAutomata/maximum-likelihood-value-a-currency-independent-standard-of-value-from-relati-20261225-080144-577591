@@ -384,17 +384,17 @@ def _tidy(wide: pd.DataFrame, details: list[dict]) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True)
 
 
-def load_ohlcv_batch(
+def _cache_paths(ticker: str, start: str, end: str, identity_date: str) -> tuple[Path, Path]:
+    key = hashlib.sha256(f"{ticker}|{start}|{end}|{identity_date}".encode()).hexdigest()[:20]
+    return CACHE_DIR / "bars" / f"{key}.csv.gz", CACHE_DIR / "bars" / f"{key}.json"
+
+
+def _fetch_batch(
     tickers: list[str], start: str, end: str, identity_date: str
 ) -> tuple[pd.DataFrame, list[dict]]:
-    """Daily dividend-adjusted bars of up to BATCH_SIZE tickers, cached outside the repository.
-
-    Returns:
-        Rows of date, ticker, close, volume and the ``ticker_details`` entries. A batch in
-        which every ticker fails returns an empty table and the errors in the details.
-    """
+    """One ``fetch-ohlcvs`` request; a batch that fails as a whole is retried per ticker."""
     request = {
-        "tickers": sorted(tickers),
+        "tickers": tickers,
         "timeframe": "1d",
         "start_date": start,
         "end_date": end,
@@ -403,11 +403,6 @@ def load_ohlcv_batch(
         "identity_date": identity_date,
         "yahoo_backstop": True,
     }
-    key = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()[:20]
-    bars_path = CACHE_DIR / "bars" / f"{key}.csv.gz"
-    meta_path = CACHE_DIR / "bars" / f"{key}.json"
-    if bars_path.exists() and meta_path.exists():
-        return pd.read_csv(bars_path, parse_dates=["date"]), json.loads(meta_path.read_text())
     empty = pd.DataFrame(columns=["date", "ticker", "close", "volume"])
     try:
         answer = _dataloader_request("POST", "/fetch-ohlcvs", request)
@@ -415,20 +410,48 @@ def load_ohlcv_batch(
         # HTTP 404/502 is returned when no ticker of the request has bars.
         if not re.search(r"HTTP (404|502)", str(error)):
             raise
-        if len(tickers) > 1:
-            parts = [load_ohlcv_batch([t], start, end, identity_date) for t in tickers]
-            frames = [b for b, _ in parts if not b.empty]
-            bars = pd.concat(frames, ignore_index=True) if frames else empty
-            return bars, [d for _, details in parts for d in details]
-        bars, details = empty, [{"ticker": tickers[0], "error": {"message": str(error)}}]
-    else:
-        details = answer["result"].get("ticker_details") or []
-        loaded = any(not d.get("error") for d in details)
-        bars = _tidy(_bars_of(answer, request, f"b{key}"), details) if loaded else empty
-    bars_path.parent.mkdir(parents=True, exist_ok=True)
-    bars.to_csv(bars_path, index=False)
-    meta_path.write_text(json.dumps(details, default=str))
-    return bars, details
+        if len(tickers) == 1:
+            return empty, [{"ticker": tickers[0], "error": {"message": str(error)}}]
+        parts = [_fetch_batch([t], start, end, identity_date) for t in tickers]
+        frames = [bars for bars, _ in parts if not bars.empty]
+        bars = pd.concat(frames, ignore_index=True) if frames else empty
+        return bars, [detail for _, details in parts for detail in details]
+    details = answer["result"].get("ticker_details") or []
+    if all(detail.get("error") for detail in details):
+        return empty, details
+    label = hashlib.sha256(json.dumps(request).encode()).hexdigest()[:20]
+    return _tidy(_bars_of(answer, request, f"b{label}"), details), details
+
+
+def load_ohlcv_batch(
+    tickers: list[str], start: str, end: str, identity_date: str
+) -> tuple[pd.DataFrame, list[dict]]:
+    """Daily dividend-adjusted bars, cached per ticker outside the repository.
+
+    Returns:
+        Rows of date, ticker, close, volume and one ``ticker_details`` entry per ticker.
+        Tickers that fail contribute no rows and carry an ``error`` entry.
+    """
+    paths = {t: _cache_paths(t, start, end, identity_date) for t in sorted(set(tickers))}
+    missing = [t for t, (bars_path, meta_path) in paths.items()
+               if not (bars_path.exists() and meta_path.exists())]
+    if missing:
+        fetched, details = _fetch_batch(missing, start, end, identity_date)
+        by_ticker = {detail["ticker"]: detail for detail in details}
+        if set(missing) - set(by_ticker):
+            raise DataloaderError(f"no ticker_details for {sorted(set(missing) - set(by_ticker))}")
+        for ticker in missing:
+            bars_path, meta_path = paths[ticker]
+            bars_path.parent.mkdir(parents=True, exist_ok=True)
+            fetched[fetched["ticker"] == ticker].to_csv(bars_path, index=False)
+            meta_path.write_text(json.dumps(by_ticker[ticker], default=str))
+    frames = [pd.read_csv(bars_path, parse_dates=["date"], dtype={"ticker": str},
+                          keep_default_na=False, na_values=[""])
+              for bars_path, _ in paths.values()]
+    frames = [frame for frame in frames if not frame.empty]
+    bars = (pd.concat(frames, ignore_index=True) if frames
+            else pd.DataFrame(columns=["date", "ticker", "close", "volume"]))
+    return bars, [json.loads(meta_path.read_text()) for _, meta_path in paths.values()]
 
 
 def load_equities(

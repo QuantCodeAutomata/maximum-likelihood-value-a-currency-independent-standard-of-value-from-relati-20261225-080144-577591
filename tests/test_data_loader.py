@@ -1,5 +1,7 @@
 """Data preparation rules of data/data_loader.py, and a live FX check."""
 
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -105,3 +107,18 @@ def test_splice_accumulates_changes_across_missing_fixes() -> None:
     assert np.allclose(returns["JPY"].iloc[90:100], 0.0)
     assert np.isclose(returns["JPY"].iloc[100], -0.022)
     assert np.allclose(returns["JPY"].iloc[101:], -0.002)
+
+
+def test_cached_bars_are_read_per_ticker_without_a_request(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(data_loader, "CACHE_DIR", tmp_path)
+    for ticker, closes in {"AAA": [10.0, 11.0], "NA": []}.items():
+        bars_path, meta_path = data_loader._cache_paths(ticker, "2024-01-02", "2024-01-03", "2024-01-03")
+        bars_path.parent.mkdir(parents=True, exist_ok=True)
+        dates = pd.to_datetime(["2024-01-02", "2024-01-03"])[: len(closes)]
+        pd.DataFrame({"date": dates, "ticker": ticker, "close": closes, "volume": closes}).to_csv(
+            bars_path, index=False
+        )
+        meta_path.write_text(json.dumps({"ticker": ticker}))
+    bars, details = data_loader.load_ohlcv_batch(["NA", "AAA"], "2024-01-02", "2024-01-03", "2024-01-03")
+    assert list(bars["ticker"]) == ["AAA", "AAA"]
+    assert [detail["ticker"] for detail in details] == ["AAA", "NA"]
