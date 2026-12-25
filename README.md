@@ -20,7 +20,8 @@ weights from the full Tyler shape (MLV).
 
 Numbers, comparison with the paper, deviations and missing results are in
 [`results/RESULTS.md`](results/RESULTS.md). The equity-based results of `exp1` and `exp3` are not
-included there, because the equity data could not be downloaded.
+included there, because the equity data could not be downloaded. The equity bar download has not been run
+against the live service.
 
 ## Setup
 

@@ -148,8 +148,9 @@ of K. These synthetic values are not comparable with the paper's empirical alpha
 - **NV, IVNV and MLV indices, Figure 2, and the dollar and yen columns of Table 1 (in MLV units).**
   The daily dividend-adjusted equity bars come from the QuantX Dataloader, whose TLS certificate had
   expired (on 24 December 2026) when the data were to be downloaded. Certificate verification was
-  not disabled, so no equity returns were loaded. `python -m exp.exp1` builds these results when the
-  service is reachable.
+  not disabled, so no equity returns were loaded. `python -m exp.exp1` is written to build these
+  results once the service is reachable. Its equity bar download has not been run against the live
+  service and may need corrections when it is.
 - **Weight diagnostics of Appendix C and the empirical alpha of Appendix B.3** (number of updates,
   net and negative weights, condition numbers): they need the same equity panel.
 - **Appendix D: all stock-pair results, the currency-pair results in NV, IVNV and MLV units, the
