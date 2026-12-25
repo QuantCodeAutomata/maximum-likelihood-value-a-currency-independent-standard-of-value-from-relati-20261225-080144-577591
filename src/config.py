@@ -36,6 +36,7 @@ FX_FIX_TIMEZONE = "Europe/London"  # time zone of the FX fixing (Appendix C)
 FX_FIX_HOUR = 16  # London 4 pm fixing (Appendix C)
 FX_QUOTE_START = "2009-10-01"  # first date served by the quote feed; earlier rates are daily closes
 FX_QUOTE_LOOKBACK_HOURS = 16  # oldest quote accepted before the fix; not specified in the paper
+FX_SENSITIVITY_HALF_WIDTHS = {"median_30s": 30, "median_5min": 150}  # seconds each side of the fix; not specified in the paper
 EVENT_WINDOWS = {  # calendar windows of Table 1
     "Sep 2008-Mar 2009": ("2008-09-01", "2009-03-31"),
     "Mar 2020": ("2020-03-01", "2020-03-31"),

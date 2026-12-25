@@ -568,6 +568,43 @@ def quote_mid(currency: str, date: dt.date) -> float | None:
     return 1.0 / mid if inverted else mid
 
 
+def quote_window_mid(currency: str, date: dt.date, half_width: int) -> float:
+    """Median mid, in units of currency per USD, of all quotes around the London 4 pm fix.
+
+    Args:
+        currency: ISO code quoted against the USD.
+        date: day of the fix.
+        half_width: seconds taken on each side of the fix.
+    """
+    fix = dt.datetime.combine(
+        date, dt.time(config.FX_FIX_HOUR), tzinfo=ZoneInfo(config.FX_FIX_TIMEZONE)
+    )
+    inverted = currency in INVERTED_QUOTE_PAIRS
+    url = f"{MASSIVE_ROOT}/v3/quotes/{'C:' + currency + '-USD' if inverted else 'C:USD-' + currency}"
+    params: dict | None = {
+        "timestamp.gte": (int(fix.timestamp()) - half_width) * 10**9,
+        "timestamp.lte": (int(fix.timestamp()) + half_width) * 10**9,
+        "order": "asc",
+        "sort": "timestamp",
+        "limit": 50000,
+    }
+    mids: list[float] = []
+    seen: set[str] = set()
+    while url and url not in seen:
+        seen.add(url)
+        answer = _massive_get(url, params)
+        mids += [
+            (row["bid_price"] + row["ask_price"]) / 2
+            for row in answer.get("results") or []
+            if row.get("bid_price", 0) > 0 and row.get("ask_price", 0) > 0
+        ]
+        url, params = answer.get("next_url"), None
+    if not mids:
+        raise DataloaderError(f"{currency}: no quotes around the fix of {date}")
+    median = float(np.median(mids))
+    return 1.0 / median if inverted else median
+
+
 def quote_fixes(currencies: list[str], sessions: pd.DatetimeIndex) -> pd.DataFrame:
     """Units of currency per USD at the fix on each session from FX_QUOTE_START (cached)."""
     dates = sessions[sessions >= config.FX_QUOTE_START]

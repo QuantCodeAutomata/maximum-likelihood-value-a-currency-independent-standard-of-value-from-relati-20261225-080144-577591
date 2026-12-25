@@ -1,11 +1,8 @@
 """Kendall's tau-b between daily log changes in different units (Appendix D)."""
 
-from itertools import combinations
-
 import numpy as np
 import pandas as pd
 from joblib import Parallel, delayed
-from scipy.stats import kendalltau
 
 
 def express_in_unit(prices: np.ndarray, unit_returns: np.ndarray | None) -> np.ndarray:
@@ -16,18 +13,25 @@ def express_in_unit(prices: np.ndarray, unit_returns: np.ndarray | None) -> np.n
 
 
 def pairwise_tau_b(values: np.ndarray) -> np.ndarray:
-    """Kendall's tau-b of every pair of columns (scipy.stats.kendalltau, variant b)."""
+    """Kendall's tau-b of every pair of columns, in ``itertools.combinations`` order.
+
+    Same statistic as ``scipy.stats.kendalltau(variant="b")``, obtained for all pairs at once:
+    with S the signs of the differences between all pairs of days, (S'S)_ij is concordant
+    minus discordant pairs and (S'S)_ii counts the pairs not tied in column i.
+    """
     values = np.asarray(values, dtype=float)
     if values.ndim != 2 or values.shape[1] < 2 or len(values) < 2:
         raise ValueError("values must be a (days, assets) array with at least two of each")
     if not np.isfinite(values).all():
         raise ValueError("values contain NaN")
-    return np.array(
-        [
-            kendalltau(values[:, i], values[:, j], variant="b", method="asymptotic").statistic
-            for i, j in combinations(range(values.shape[1]), 2)
-        ]
-    )
+    first, second = np.triu_indices(len(values), 1)
+    # float32 holds the integer counts exactly up to 2**24 day pairs
+    signs = np.sign(values[second] - values[first]).astype(np.float32)
+    counts = (signs.T @ signs).astype(float)
+    untied = np.diag(counts)
+    rows, cols = np.triu_indices(values.shape[1], 1)
+    with np.errstate(invalid="ignore"):  # a constant column has no defined tau
+        return counts[rows, cols] / np.sqrt(untied[rows] * untied[cols])
 
 
 def monthly_window_rows(dates: pd.DatetimeIndex, first_month: str, length: int) -> list[np.ndarray]:

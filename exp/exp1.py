@@ -9,9 +9,10 @@ import argparse
 import json
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
-from data.data_loader import load_currency_returns, load_panel
+from data.data_loader import load_currency_returns, load_panel, quote_window_mid, us_sessions
 from src import config
 from src.evaluation import (
     event_table,
@@ -46,6 +47,36 @@ def currency_part() -> pd.DataFrame:
     print(f"JPY: {len(returns)} sessions, {returns.index[0].date()} to "
           f"{returns.index[-1].date()}; quote fixes from {switches['JPY']}")
     return table
+
+
+def fix_sensitivity(table: pd.DataFrame) -> pd.DataFrame:
+    """Yen-per-dollar changes under other definitions of the London 4 pm rate.
+
+    Only the sessions bounding each window enter a log change, and windows that start before
+    the first quoted date are left out.
+
+    Args:
+        table: result of ``currency_part``, based on the last quote at or before the fix.
+
+    Returns:
+        One row per window of Table 1 and one column per definition.
+    """
+    rows = {}
+    sessions = us_sessions(config.HISTORY_START, config.SAMPLE_END)
+    for label, (first, last) in config.EVENT_WINDOWS.items():
+        if first < config.FX_QUOTE_START:
+            continue
+        start = sessions[sessions < first][-1].date()
+        end = sessions[sessions <= last][-1].date()
+        row = {"last_quote": table.loc[label, "jpy_per_usd"]}
+        for name, half_width in config.FX_SENSITIVITY_HALF_WIDTHS.items():
+            row[name] = 100 * np.log(
+                quote_window_mid("JPY", end, half_width)
+                / quote_window_mid("JPY", start, half_width)
+            )
+        row["paper"] = config.TABLE1_PAPER[label][0]
+        rows[label] = row
+    return pd.DataFrame.from_dict(rows, orient="index").rename_axis("window")
 
 
 def summarize_indices(result: RollingResult, panel: Panel) -> dict[str, pd.DataFrame]:
@@ -140,6 +171,9 @@ def main(argv: list[str] | None = None) -> None:
     table = currency_part()
     table.to_csv(RESULTS / "exp1_table1_yen_per_dollar.csv", float_format="%.4f")
     print(table.to_string())
+    sensitivity = fix_sensitivity(table)
+    sensitivity.to_csv(RESULTS / "exp1_fix_sensitivity.csv", float_format="%.4f")
+    print(sensitivity.to_string())
     if not arguments.currencies_only:
         index_part(None if arguments.full else config.EQUITY_UNIVERSE_SIZE_RUN)
 

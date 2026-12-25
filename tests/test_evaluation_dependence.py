@@ -1,8 +1,11 @@
 """Index construction, Table 1 decomposition and Kendall's tau-b."""
 
+from itertools import combinations
+
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.stats import kendalltau
 
 from src.dependence import express_in_unit, median_tau_by_window, pairwise_tau_b
 from src.evaluation import (
@@ -59,3 +62,12 @@ def test_tau_b_rejects_bad_input() -> None:
         pairwise_tau_b(np.ones((1, 3)))
     with pytest.raises(ValueError):
         pairwise_tau_b(np.array([[1.0, np.nan], [2.0, 3.0]]))
+
+
+def test_pairwise_tau_b_matches_scipy_with_ties() -> None:
+    values = np.random.default_rng(1).integers(-4, 5, size=(120, 6)).astype(float)
+    expected = [
+        kendalltau(values[:, i], values[:, j], variant="b").statistic
+        for i, j in combinations(range(values.shape[1]), 2)
+    ]
+    assert np.allclose(pairwise_tau_b(values), expected, rtol=0, atol=1e-12)
