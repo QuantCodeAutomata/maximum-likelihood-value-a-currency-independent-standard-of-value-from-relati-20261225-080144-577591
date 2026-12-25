@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
+from threadpoolctl import threadpool_limits
 
 from src import config
 from src.mlv import PipelineFit, available_weights, fit_pipeline
@@ -79,6 +80,8 @@ def _diagnostics(panel: Panel, fit: PipelineFit, columns: np.ndarray, n: int) ->
     }
 
 
+# The NumPy and SciPy OpenBLAS pools oversubscribe the cores on these small matrices.
+@threadpool_limits.wrap(limits=config.BLAS_THREADS)
 def run_rolling(
     panel: Panel,
     start: str = config.SAMPLE_START,

@@ -1,6 +1,7 @@
 """Experiment parameters. Sections and equations refer to Kanno (2026), arXiv:2612.40219."""
 
 # --- Shared: estimator (Section 4, Eq. 16) -----------------------------------
+BLAS_THREADS = 1  # threads per BLAS pool during rolling estimation (runtime only)
 TYLER_TOL = 1e-10  # relative Frobenius change stopping the fixed point; not specified in the paper
 TYLER_MAX_ITER = 1000  # fixed-point iteration cap; not specified in the paper
 TYLER_ZERO_TOL = 1e-10  # observation norm, relative to the largest, treated as zero; not specified in the paper
